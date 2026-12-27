@@ -11,9 +11,11 @@ import {
   instanceIndex,
   mix,
   mx_noise_vec3,
+  normalLocal,
   pass,
   positionLocal,
   range,
+  rotate,
   time,
   uniform,
   uv,
@@ -111,6 +113,28 @@ bloomGui.add(bloomPass.threshold, "value", 0, 2, 0.01).name("threshold");
 bloomGui.add(bloomPass.strength, "value", 0, 2, 0.01).name("strength");
 
 /**
+ * Cursor
+ */
+
+const raycaster = new THREE.Raycaster();
+const cursor = new THREE.Vector2();
+const intersectionPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
+const intersect = new THREE.Vector3();
+
+// const cursorHelper = new THREE.Mesh(
+//   new THREE.IcosahedronGeometry(0.25, 3),
+//   new THREE.MeshBasicMaterial({wireframe: true })
+// );
+// scene.add(cursorHelper);
+
+window.addEventListener("pointermove", (event) => {
+  cursor.x = (event.clientX / sizes.width) * 2 - 1;
+  cursor.y = -(event.clientY / sizes.height) * 2 + 1;
+
+  // console.log(cursor.x, cursor.y);
+});
+
+/**
  * Petals
  */
 const count = 1000;
@@ -123,7 +147,7 @@ const geometry = new THREE.SphereGeometry(
   Math.PI * 0.4,
   Math.PI * 0.2,
   Math.PI * 0.4,
-  Math.PI * 0.2
+  Math.PI * 0.2,
 );
 
 geometry.translate(0, 0, -1);
@@ -148,17 +172,17 @@ const radius = uniform(0.35);
 const windStrength = uniform(0.003);
 const windFrequency = uniform(3);
 const windVariation = uniform(0.3);
+const spwanPosition = uniform(vec3(0, 0, 0));
 
 //Buffers
 const scaleBuffer = range(0.5, 1);
 const colorMixBuffer = range(0, 1);
-const initialPositionBuffer = instancedArray(count, 'vec3');
-const positionBuffer = instancedArray(count, 'vec3');
-const progressBuffer = instancedArray(count, 'float');
+const initialPositionBuffer = instancedArray(count, "vec3");
+const positionBuffer = instancedArray(count, "vec3");
+const progressBuffer = instancedArray(count, "float");
 
 //Init compute
-const initPetals =Fn(() => 
-{
+const initPetals = Fn(() => {
   const initialPosition = initialPositionBuffer.element(instanceIndex);
   const position = positionBuffer.element(instanceIndex);
   const progress = progressBuffer.element(instanceIndex);
@@ -172,46 +196,43 @@ const initPetals =Fn(() =>
 const initPetalsCompute = initPetals.compute(count);
 renderer.compute(initPetalsCompute);
 
-
 // Update petals compute
-const updatePetals = Fn(() => 
-{
+const updatePetals = Fn(() => {
   const initialPosition = initialPositionBuffer.element(instanceIndex);
   const position = positionBuffer.element(instanceIndex);
   const progress = progressBuffer.element(instanceIndex);
 
   //progress
   progress.addAssign(deltaTime.mul(0.6));
-  If(progress.greaterThan(1), () => 
-  {
+  If(progress.greaterThan(1), () => {
     progress.assign(progress.fract());
-    position.assign(initialPosition.mul(radius));
+    position.assign(initialPosition.mul(radius).add(spwanPosition));
   });
 
   //position
   const wind = mx_noise_vec3(
-    position
-      .mul(windFrequency)
-      .add(time.mul(windVariation))
+    position.mul(windFrequency).add(time.mul(windVariation)),
   ).mul(windStrength);
   position.addAssign(wind);
-  
 })();
 const updatePetalsCompute = updatePetals.compute(count);
 
-material.positionNode = Fn(() => 
-{ 
-
+material.positionNode = Fn(() => {
   const progress = progressBuffer.element(instanceIndex);
   const position = positionBuffer.element(instanceIndex);
+
+  //Rotation
+  const rotation = position.add(instanceIndex).mul(10);
+  positionLocal.assign(rotate(positionLocal, rotation));
+  normalLocal.assign(rotate(normalLocal, rotation));
 
   //scale
   const progressScale = min(
     progress.remap(0, 0.1),
-    progress.remap(1, 0.5)
+    progress.remap(1, 0.5),
   ).clamp(0, 1);
   positionLocal.mulAssign(scale, scaleBuffer, progressScale);
-  
+
   positionLocal.addAssign(position);
 
   return positionLocal;
@@ -225,6 +246,8 @@ material.colorNode = Fn(() => {
 
 const mesh = new THREE.Mesh(geometry, material);
 mesh.count = count;
+mesh.castShadow = true;
+mesh.receiveShadow = true;
 scene.add(mesh);
 
 //Debug
@@ -299,6 +322,12 @@ lightsGui.add(ambientLight, "intensity", 0, 5, 0.01).name("ambientIntensity");
 const tick = () => {
   // Update controls
   controls.update();
+
+  // cursor + raycaster
+  raycaster.setFromCamera(cursor, camera);
+  raycaster.ray.intersectPlane(intersectionPlane, intersect);
+  // cursorHelper.position.copy(intersect);
+  spwanPosition.value.copy(intersect);
 
   // Compute
   renderer.compute(updatePetalsCompute);
