@@ -4,11 +4,17 @@ import { Inspector } from "three/addons/inspector/Inspector.js";
 import { bloom } from "three/examples/jsm/tsl/display/BloomNode.js";
 import {
   color,
+  deltaTime,
+  hash,
+  If,
+  instancedArray,
   instanceIndex,
   mix,
+  mx_noise_vec3,
   pass,
   positionLocal,
   range,
+  time,
   uniform,
   uv,
   vec2,
@@ -16,6 +22,8 @@ import {
   vec4,
 } from "three/tsl";
 import { Fn } from "three/tsl";
+import { randomSphericalPosition } from "./utils.js";
+import { min } from "three/tsl";
 
 /**
  * Base
@@ -105,7 +113,7 @@ bloomGui.add(bloomPass.strength, "value", 0, 2, 0.01).name("strength");
 /**
  * Petals
  */
-const count = 100;
+const count = 1000;
 
 // Geometry
 const geometry = new THREE.SphereGeometry(
@@ -133,29 +141,87 @@ const material = new THREE.MeshLambertNodeMaterial({
 });
 
 // Uniforms
-const scale = uniform(0.5);
+const scale = uniform(0.1);
 const colorA = uniform(color(0xffcda3));
 const colorB = uniform(color(0xff142c));
+const radius = uniform(0.35);
+const windStrength = uniform(0.003);
+const windFrequency = uniform(3);
+const windVariation = uniform(0.3);
 
 //Buffers
 const scaleBuffer = range(0.5, 1);
 const colorMixBuffer = range(0, 1);
+const initialPositionBuffer = instancedArray(count, 'vec3');
+const positionBuffer = instancedArray(count, 'vec3');
+const progressBuffer = instancedArray(count, 'float');
+
+//Init compute
+const initPetals =Fn(() => 
+{
+  const initialPosition = initialPositionBuffer.element(instanceIndex);
+  const position = positionBuffer.element(instanceIndex);
+  const progress = progressBuffer.element(instanceIndex);
+
+  initialPosition.assign(randomSphericalPosition(instanceIndex, 1));
+
+  position.assign(initialPosition.mul(radius));
+  progress.assign(hash(instanceIndex.mul(3)));
+})();
+
+const initPetalsCompute = initPetals.compute(count);
+renderer.compute(initPetalsCompute);
+
+
+// Update petals compute
+const updatePetals = Fn(() => 
+{
+  const initialPosition = initialPositionBuffer.element(instanceIndex);
+  const position = positionBuffer.element(instanceIndex);
+  const progress = progressBuffer.element(instanceIndex);
+
+  //progress
+  progress.addAssign(deltaTime.mul(0.6));
+  If(progress.greaterThan(1), () => 
+  {
+    progress.assign(progress.fract());
+    position.assign(initialPosition.mul(radius));
+  });
+
+  //position
+  const wind = mx_noise_vec3(
+    position
+      .mul(windFrequency)
+      .add(time.mul(windVariation))
+  ).mul(windStrength);
+  position.addAssign(wind);
+  
+})();
+const updatePetalsCompute = updatePetals.compute(count);
 
 material.positionNode = Fn(() => 
 { 
+
+  const progress = progressBuffer.element(instanceIndex);
+  const position = positionBuffer.element(instanceIndex);
+
   //scale
-  positionLocal.mulAssign(scale, scaleBuffer);
+  const progressScale = min(
+    progress.remap(0, 0.1),
+    progress.remap(1, 0.5)
+  ).clamp(0, 1);
+  positionLocal.mulAssign(scale, scaleBuffer, progressScale);
   
-  positionLocal.x.addAssign(instanceIndex);
+  positionLocal.addAssign(position);
 
   return positionLocal;
-})().toVertexStage();
+})();
 
 //Color
 material.colorNode = Fn(() => {
   const colorMix = mix(colorA, colorB, colorMixBuffer.smoothstep(0, 1));
   return vec3(colorMix);
-})();
+})().toVertexStage();
 
 const mesh = new THREE.Mesh(geometry, material);
 mesh.count = count;
@@ -166,6 +232,10 @@ const petalsGui = renderer.inspector.createParameters("Petals").close();
 petalsGui.add(scale, "value", 0, 1, 0.0001).name("scale");
 petalsGui.addColor(colorA, "value").name("colorA");
 petalsGui.addColor(colorB, "value").name("colorB");
+petalsGui.add(radius, "value", 0, 1, 0.001).name("radius");
+petalsGui.add(windStrength, "value", 0, 0.01, 0.0001).name("windStrength");
+petalsGui.add(windFrequency, "value", 0, 10, 0.01).name("windFrequency");
+petalsGui.add(windVariation, "value", 0, 1, 0.01).name("windVariation");
 
 /**
  * Title
@@ -229,6 +299,9 @@ lightsGui.add(ambientLight, "intensity", 0, 5, 0.01).name("ambientIntensity");
 const tick = () => {
   // Update controls
   controls.update();
+
+  // Compute
+  renderer.compute(updatePetalsCompute);
 
   // Render
   renderPipeline.render();
