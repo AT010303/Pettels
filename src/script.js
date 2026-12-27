@@ -4,12 +4,15 @@ import { Inspector } from "three/addons/inspector/Inspector.js";
 import { bloom } from "three/examples/jsm/tsl/display/BloomNode.js";
 import {
   color,
+  instanceIndex,
   mix,
   pass,
   positionLocal,
+  range,
   uniform,
   uv,
   vec2,
+  vec3,
   vec4,
 } from "three/tsl";
 import { Fn } from "three/tsl";
@@ -105,20 +108,64 @@ bloomGui.add(bloomPass.strength, "value", 0, 2, 0.01).name("strength");
 const count = 100;
 
 // Geometry
-const geometry = new THREE.PlaneGeometry(1, 1);
+const geometry = new THREE.SphereGeometry(
+  1,
+  3,
+  3,
+  Math.PI * 0.4,
+  Math.PI * 0.2,
+  Math.PI * 0.4,
+  Math.PI * 0.2
+);
+
+geometry.translate(0, 0, -1);
+
+// Texture
+const petalTexture = textureLoader.load("./petals-alpha-map.png");
 
 // Material
 const material = new THREE.MeshLambertNodeMaterial({
   side: THREE.DoubleSide,
+  // wireframe: true,
+  alphaMap: petalTexture,
+  // transparent: true,
+  alphaTest: 0.1,
 });
 
-material.positionNode = Fn(() => {
+// Uniforms
+const scale = uniform(0.5);
+const colorA = uniform(color(0xffcda3));
+const colorB = uniform(color(0xff142c));
+
+//Buffers
+const scaleBuffer = range(0.5, 1);
+const colorMixBuffer = range(0, 1);
+
+material.positionNode = Fn(() => 
+{ 
+  //scale
+  positionLocal.mulAssign(scale, scaleBuffer);
+  
+  positionLocal.x.addAssign(instanceIndex);
+
   return positionLocal;
+})().toVertexStage();
+
+//Color
+material.colorNode = Fn(() => {
+  const colorMix = mix(colorA, colorB, colorMixBuffer.smoothstep(0, 1));
+  return vec3(colorMix);
 })();
 
 const mesh = new THREE.Mesh(geometry, material);
 mesh.count = count;
 scene.add(mesh);
+
+//Debug
+const petalsGui = renderer.inspector.createParameters("Petals").close();
+petalsGui.add(scale, "value", 0, 1, 0.0001).name("scale");
+petalsGui.addColor(colorA, "value").name("colorA");
+petalsGui.addColor(colorB, "value").name("colorB");
 
 /**
  * Title
